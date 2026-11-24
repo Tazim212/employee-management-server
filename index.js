@@ -285,6 +285,90 @@ async function connectToMongoDB() {
       const result = await AttendenceCollection.find().toArray()
       res.send(result)
     })
+
+    app.get("/attendence/:id", async(req, res) =>{
+      const id = req.params.id;
+      const result = await AttendenceCollection.findOne({employee_id: id})
+      res.send(result)
+    })
+
+    app.get("/correction", async(req,res) =>{
+      // const {accStatus} = req.query;
+      const result = await AttendenceCollection.find({"correction.accStatus" : {$in: ["Pending", "Accepted", "Rejected"]}}).toArray()
+      res.send(result)
+    })
+
+    app.get("/corr_stat", async(req, res) =>{
+      const corr_stat = await AttendenceCollection.aggregate([
+        {
+        $facet: {
+          Pending: [
+            {
+              $match: {"correction.accStatus": "Pending"}
+            },
+            {$count: "count"}
+          ],
+          Accepted: [
+            {
+              $match: {"correction.accStatus": "Accepted"}
+            },
+            {$count: "count"}
+          ],
+          Rejected: [
+            {
+              $match: {"correction.accStatus": "Rejected"}
+            },
+            {$count: "count"}
+          ],
+          
+        },
+      },
+      {
+      $project: {
+        Pending: {
+        $ifNull: [{ $arrayElemAt: ["$Pending.count", 0] }, 0]
+      },
+      Accepted: {
+         $ifNull: [{ $arrayElemAt: ["$Accepted.count", 0] }, 0]
+      },
+        Rejected: {
+        $ifNull: [{ $arrayElemAt: ["$Rejected.count", 0] }, 0]
+      }
+    }
+    }
+      ]).toArray()
+      res.send(corr_stat)
+    })
+
+    app.patch("/correction/:empId/:date", async (req, res) => {
+    const { empId, date } = req.params;
+    const {accStatus} = req.body;
+    const result = await AttendenceCollection.updateOne(
+      { employee_id: empId, attend_date: date },
+      { $set: 
+        { "correction.accStatus": accStatus } 
+      }
+     );
+
+     res.send(result);
+    });
+
+    app.patch("/attendence/:id", async(req,res) =>{
+      const id = req.params.id
+      const filter = { employee_id: id }
+      const correction = req.body
+      correction.accStatus = "Pending"
+      const result = await AttendenceCollection.updateOne(
+       filter,  
+      {
+        $set: {
+        correction: correction
+        }   
+      }
+    )
+      res.send(result)
+    })
+
     app.post("/daily_attend", async(req,res) =>{
       const attendence = req.body;
       attendence.shift = "General";
@@ -352,6 +436,54 @@ async function connectToMongoDB() {
       const result = await LeaveCollection.find().toArray()
       res.send(result)
     })
+
+    app.get("/leave_stat", async(req, res) =>{
+        const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" });
+        const monthPrefix = today.slice(0, 7);          // "2026-11"
+        const monthStart = `${monthPrefix}-01`;
+        const monthEnd = `${monthPrefix}-31`; 
+
+        const leaveStat = await LeaveCollection.aggregate([
+        {
+          $facet: {
+            leaveToday: [
+              {
+                $match: {status: "Accepted",startDate: {$lte: today}}
+              },
+              {$count: "count"}
+            ],
+            pendings: [
+              {
+                $match: {status: "Pending"}
+              },
+              {$count: "count"}
+            ],
+            thisMonth: [
+              {
+                $match: {status: "Accepted",startDate: { $gte: monthStart, $lte: monthEnd }}
+              },
+              {$count: "count"}
+            ]
+          }
+        },
+        {
+        $project: {
+           leaveToday: {
+              $cond: [{ $gt: [{ $size: "$leaveToday" }, 0] }, { $arrayElemAt: ["$leaveToday.count", 0] }, 0]
+            },
+           pendings: {
+              $cond: [{ $gt: [{ $size: "$pendings" }, 0] }, { $arrayElemAt: ["$pendings.count", 0] }, 0]
+           },
+           thisMonth: {
+              $cond: [{ $gt: [{ $size: "$thisMonth" }, 0] }, { $arrayElemAt: ["$thisMonth.count", 0] }, 0]
+           }
+         }
+     }
+      ]).toArray()
+      res.send(leaveStat)
+    }
+    )
+
     app.post("/leave", async(req, res) =>{
       const leave = req.body;
       leave.created_at = new Date()
@@ -359,6 +491,21 @@ async function connectToMongoDB() {
       const result = await LeaveCollection.insertOne(leave)
       res.send(result)
     })
+    app.patch("/leave/:id", async(req,res) =>{
+      const id = req.params.id
+      const objId = {_id: new ObjectId(id)}
+      const {status} = req.body
+      const result = await LeaveCollection.updateOne(
+       objId,  
+      {
+        $set: {
+        status: status
+        }   
+      }
+    )
+      res.send(result)
+    })
+
     app.patch("/overtime/:id", async(req,res) =>{
        const id = req.params.id
        const objId = {_id: new ObjectId(id)}
