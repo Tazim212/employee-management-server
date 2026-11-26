@@ -110,8 +110,13 @@ async function connectToMongoDB() {
     })
     
     app.get("/employees", verifyToken, async(req, res) =>{
-      const result = await EmployeeCollection.find().toArray()
-      res.send(result)
+      const page = parseInt(req.query.page) || 1;
+      const limit = parseInt(req.query.limit) || 7;
+      const skip = (page - 1) * limit;
+      const total = await EmployeeCollection.countDocuments()
+      const cursor = EmployeeCollection.find().skip(skip).limit(limit)
+      const result = await cursor.toArray()
+      res.send({result, total, TotalPages: Math.ceil(total/limit), currentPage: page})
     })
 
     app.get("/empl/:empl_id", async(req,res) =>{
@@ -286,11 +291,270 @@ async function connectToMongoDB() {
       res.send(result)
     })
 
+    app.get("/today_stat", async (req, res) => {
+     try {
+        const OFFICE_START = "09:00";
+        const DAY_MS = 24 * 60 * 60 * 1000;
+        const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+        // ---------- Date helpers (BD time) ----------
+        const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" });
+
+        // "YYYY-MM-DD" ke UTC midnight dhore nile weekday BD date er-i thake
+        const todayUTC = new Date(`${today}T00:00:00Z`);
+        const daysSinceSat = (todayUTC.getUTCDay() + 1) % 7; // Sat=0 ... Fri=6
+
+        // Ei shoptaher Sat theke Thu (6 din, Friday bad)
+        const weekDates = Array.from({ length: 6 }, (_, i) =>
+            new Date(todayUTC.getTime() - (daysSinceSat - i) * DAY_MS)
+                .toISOString()
+                .slice(0, 10)
+        );
+
+        // Ajker date shoho (Friday hole ajker date weekDates e thakbe na)
+        const allDates = [...new Set([...weekDates, today])].sort();
+
+        // ---------- Queries (ekshathe) ----------
+        const [attendanceGroups, leaves, totalEmployees] = await Promise.all([
+            // Date onujayi present + late count
+            AttendenceCollection.aggregate([
+                {
+                    $match: {
+                        attend_date: { $in: allDates },
+                        check_in: { $exists: true, $ne: "" },
+                    },
+                },
+                {
+                    $group: {
+                        _id: "$attend_date",
+                        present: { $sum: 1 },
+                        late: {
+                            $sum: { $cond: [{ $gt: ["$check_in", OFFICE_START] }, 1, 0] },
+                        },
+                    },
+                },
+            ]).toArray(),
+
+            // Ei range er shob approved leave ekbar-e
+            LeaveCollection.find({
+                status: "Approved",
+                startDate: { $lte: allDates[allDates.length - 1] },
+                endDate: { $gte: allDates[0] },
+            }).toArray(),
+
+            EmployeeCollection.countDocuments(),
+        ]);
+
+        // ---------- Ek din er stat ber korar helper ----------
+        const getDayStat = (date) => {
+            const found = attendanceGroups.find((g) => g._id === date);
+            const present = found?.present ?? 0;
+            const late = found?.late ?? 0;
+            const onLeave = leaves.filter(
+                (l) => l.startDate <= date && l.endDate >= date
+            ).length;
+            const absent = Math.max(totalEmployees - present - onLeave, 0);
+
+            return { present, late, onLeave, absent };
+        };
+
+        // ---------- Today ----------
+        const { present, late, onLeave, absent } = getDayStat(today);
+
+        // ---------- Weekly (Sat-Thu) ----------
+        const weekly = weekDates.map((date) => {
+            const isFuture = date > today;
+            const stat = isFuture
+                ? { present: 0, late: 0, absent: 0 }
+                : getDayStat(date);
+
+            return {
+                day: WEEKDAYS[new Date(`${date}T00:00:00Z`).getUTCDay()],
+                date,
+                Present: stat.present,
+                Absent: stat.absent,
+                Late: stat.late,
+            };
+        });
+
+        res.send({ present, absent, late, onLeave, weekly });
+        } catch (error) {
+            console.error("today_stat error:", error);
+            res.status(500).send({ message: "Failed to load attendance stat" });
+        }
+     });
+
     app.get("/attendence/:id", async(req, res) =>{
       const id = req.params.id;
       const result = await AttendenceCollection.findOne({employee_id: id})
       res.send(result)
     })
+
+    // "HH:MM" -> minute (aggregation expression)
+    const toMin = (f) => ({
+      $add: [
+          { $multiply: [{ $toInt: { $arrayElemAt: [{ $split: [f, ":"] }, 0] } }, 60] },
+          { $toInt: { $arrayElemAt: [{ $split: [f, ":"] }, 1] } },
+         ],
+     });
+
+    app.get("/monthly_report", async (req, res) => {
+     try {
+        const nowBD = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" });
+        const search = req.query.search?.trim() || "";
+        const month = req.query.month || nowBD.slice(0, 7); // "2026-11"
+        const [y, m] = month.split("-").map(Number);
+        const OFFICE_START_MIN = 9 * 60;
+
+        // 1) Mash er working date list (Friday bad, future bad)
+        const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        const workingDates = [];
+        for (let d = 1; d <= daysInMonth; d++) {
+            const date = `${month}-${String(d).padStart(2, "0")}`;
+            const isFriday = new Date(`${date}T00:00:00Z`).getUTCDay() === 5;
+            if (!isFriday && date <= nowBD) workingDates.push(date);
+        }
+        // holiday collection thakle ekhane filter koro
+
+        // 2) Employee wise present, late, hours
+        const attStats = await AttendenceCollection.aggregate([
+            {
+                $match: {
+                    attend_date: { $in: workingDates },
+                    check_in: { $exists: true, $ne: "" },
+                },
+            },
+            {
+                $group: {
+                    _id: "$employee_id",
+                    present: { $sum: 1 },
+                    late: { $sum: { $cond: [{ $gt: [toMin("$check_in"), OFFICE_START_MIN] }, 1, 0] } },
+                    totalMinutes: {
+                        $sum: {
+                            $cond: [
+                                { $and: [{ $ne: [{ $ifNull: ["$check_out", ""] }, ""] }] },
+                                { $max: [{ $subtract: [toMin("$check_out"), toMin("$check_in")] }, 0] },
+                                0,
+                            ],
+                        },
+                    },
+                },
+            },
+        ]).toArray();
+
+        // 3) Approved leave (month er sathe overlap)
+        const leaves = await LeaveCollection.find({
+            status: "Approved",
+            startDate: { $lte: workingDates.at(-1) ?? nowBD },
+            endDate: { $gte: `${month}-01` },
+        }).toArray();
+
+        // 4) Employee list + merge
+        // const employees = await EmployeeCollection.find({
+        //    employee_id: {
+        //    $in: attStats.map((a) => a._id)
+        //   }
+        // }).toArray();
+        const workingDays = workingDates.length;
+
+         const employeeIds = attStats.map(a => a._id);
+
+        const searchQuery = {
+            employee_id: { $in: employeeIds }
+        };
+
+        if (search) {
+            searchQuery.$or = [
+                { employee_id: { $regex: search, $options: "i" } },
+                { employee_name: { $regex: search, $options: "i" } },
+                { name: { $regex: search, $options: "i" } }
+            ];
+        }
+
+        const employees = await EmployeeCollection.find(searchQuery).toArray();
+
+
+        const report = employees.map((emp) => {
+            const a = attStats.find((s) => s._id === emp.employee_id);
+            const present = a?.present ?? 0;
+            const late = a?.late ?? 0;
+            const mins = a?.totalMinutes ?? 0;
+
+            // oi employee er leave er din (working date er moddhe)
+            const leaveDays = workingDates.filter((date) =>
+                leaves.some((l) => l.employee_id === emp.employee_id && l.startDate <= date && l.endDate >= date)
+            ).length;
+
+            const absent = Math.max(workingDays - present - leaveDays, 0);
+
+            return {
+                employee_id: emp.employee_id,
+                employee_name: emp.employee_name,
+                name: emp.name,
+                department: emp.department,
+                workingDays,
+                present,
+                late,
+                absent,
+                leave: leaveDays,
+                totalHours: `${Math.floor(mins / 60)}h ${mins % 60}m`,
+                attendanceRate: workingDays ? Number(((present / workingDays) * 100).toFixed(1)) : 0,
+            };
+         });
+
+        res.send(report);
+        } catch (e) {
+        console.error(e);
+        res.status(500).send({ message: "Failed to load report" });
+       }
+    });
+
+    app.get("/recent_checkins", async (req, res) => {
+      try {
+        const limit = Math.min(Math.max(parseInt(req.query.limit) || 5, 1), 50);
+        const today = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" });
+
+        const result = await AttendenceCollection.aggregate([
+            // shudhu check_in kora record, ajker dine
+            {
+                $match: {
+                    attend_date: today,
+                    check_in: { $exists: true, $ne: "" },
+                },
+            },
+            // shobcheye notun check_in age (zero-padded "HH:MM" hole string sort thik kaj kore)
+            { $sort: { check_in: -1 } },
+            { $limit: limit },
+            // employee er info join
+            {
+                $lookup: {
+                    from: "EmployeeCollection", // tomar employee collection er asol nam dao
+                    localField: "employee_id",
+                    foreignField: "employee_id",
+                    as: "emp",
+                },
+            },
+            { $unwind: { path: "$emp", preserveNullAndEmptyArrays: true } },
+            {
+                $project: {
+                    _id: 0,
+                    employee_id: 1,
+                    employee_name: "$emp.employee_name",
+                    department: "$emp.employee_department",
+                    attend_date: 1,
+                    check_in: 1,
+                    check_out: 1,
+                    status: 1
+                },
+            },
+        ]).toArray();
+
+         res.send(result);
+      } catch (e) {
+        console.error(e);
+        res.status(500).send({ message: "Failed to load recent check-ins" });
+      }
+   });  
 
     app.get("/correction", async(req,res) =>{
       // const {accStatus} = req.query;
