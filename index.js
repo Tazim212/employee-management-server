@@ -57,7 +57,7 @@ async function connectToMongoDB() {
     const AttendenceCollection = empployee.collection("AttendenceCollection")
     const OvertimeCollection = empployee.collection("OvertimeCollection")
     const LeaveCollection = empployee.collection("LeaveCollection")
-    const AttCorrectionCollection = empployee.collection("AttCorrectionCollection")
+    const ConfirmationCollection = empployee.collection("ConfirmationCollection")
 
 
     app.post("/getToken", (req, res) =>{
@@ -109,14 +109,43 @@ async function connectToMongoDB() {
       res.send(emplStates)
     })
     
-    app.get("/employees", verifyToken, async(req, res) =>{
-      const page = parseInt(req.query.page) || 1;
-      const limit = parseInt(req.query.limit) || 7;
-      const skip = (page - 1) * limit;
-      const total = await EmployeeCollection.countDocuments()
-      const cursor = EmployeeCollection.find().skip(skip).limit(limit)
-      const result = await cursor.toArray()
-      res.send({result, total, TotalPages: Math.ceil(total/limit), currentPage: page})
+  app.get("/employees", verifyToken, async (req, res) => {
+    const result = await EmployeeCollection.find().toArray()
+    res.send(result)
+    });
+
+    app.get("/empl", async(req,res) =>{
+      const page = Math.max(parseInt(req.query.page) || 1, 1);
+    const limit = Math.min(parseInt(req.query.limit) || 7, 100);
+    const skip = (page - 1) * limit;
+
+    const [result, total] = await Promise.all([
+        EmployeeCollection
+            .find({}, {
+                projection: {
+                    employee_id: 1,
+                    employee_name: 1,
+                    employee_photo: 1,
+                    employee_phone: 1,
+                    employee_department: 1,
+                    employee_designation: 1,
+                    employee_joined_date: 1,
+                    employee_status: 1,
+                },
+            })
+            .sort({ _id: -1 })
+            .skip(skip)
+            .limit(limit)
+            .toArray(),
+        EmployeeCollection.estimatedDocumentCount(),
+      ]);
+
+      res.send({
+        result,
+        total,
+        TotalPages: Math.ceil(total / limit),
+        currentPage: page,
+      });
     })
 
     app.get("/empl/:empl_id", async(req,res) =>{
@@ -283,6 +312,8 @@ async function connectToMongoDB() {
       ]).toArray()
       res.send(deptPayroll)
     })
+
+ 
 
     // ----------------------- employee attendence ----------------
 
@@ -557,7 +588,6 @@ async function connectToMongoDB() {
    });  
 
     app.get("/correction", async(req,res) =>{
-      // const {accStatus} = req.query;
       const result = await AttendenceCollection.find({"correction.accStatus" : {$in: ["Pending", "Accepted", "Rejected"]}}).toArray()
       res.send(result)
     })
@@ -691,7 +721,7 @@ async function connectToMongoDB() {
 
     app.post("/overtime", async(req,res) =>{
       const overtime = req.body;
-      overtime.created_at = new Date()
+      overtime.created_at = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" })
       const result = await OvertimeCollection.insertOne(overtime)
       res.send(result)
     })
@@ -750,7 +780,7 @@ async function connectToMongoDB() {
 
     app.post("/leave", async(req, res) =>{
       const leave = req.body;
-      leave.created_at = new Date()
+      leave.created_at = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" })
       leave.status = "Pending"
       const result = await LeaveCollection.insertOne(leave)
       res.send(result)
@@ -827,7 +857,7 @@ async function connectToMongoDB() {
     
     app.post("/empl_reviews", async(req,res) =>{
       const reviews = req.body;
-      reviews.created_at = new Date()
+      reviews.created_at = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" })
       reviews.status = "Completed"
       const result = await PerformanceCollection.insertOne(reviews)
       res.send(result)
@@ -836,13 +866,80 @@ async function connectToMongoDB() {
     // ------------ promotion api-----------
 
     app.get("/promotion", async(req,res) =>{
-      const result = await PromotionCollection.find().toArray()
-      res.send(result)
+    const page = Math.max(parseInt(req.query.page) || 1, 1);
+    const limit = Math.min(parseInt(req.query.limit) || 7, 100);
+    const skip = (page - 1) * limit;
+
+    const [result, total] = await Promise.all([
+        PromotionCollection
+            .find({}, {
+                projection: {
+                    employee_id: 1,
+                    employee_name: 1,
+                    current_designation: 1,
+                    new_designation: 1,
+                    promotion_date: 1,
+                    effective_date: 1,
+                },
+            })
+            .sort({ _id: -1 })
+            .skip(skip)
+            .limit(limit)
+            .toArray(),
+        PromotionCollection.estimatedDocumentCount(),
+      ]);
+
+      res.send({
+        result,
+        total,
+        TotalPages: Math.ceil(total / limit),
+        currentPage: page,
+      });
     })
     
     app.post("/promotion", async(req,res) =>{
       const promotion = req.body;
       const result = await PromotionCollection.insertOne(promotion)
+      res.send(result)
+    })
+
+    // ----------- Confirmation APi -------------
+    app.get("/confirm", async(req,res) =>{
+    const page = Math.max(parseInt(req.query.page) || 1, 1);
+    const limit = Math.min(parseInt(req.query.limit) || 7, 100);
+    const skip = (page - 1) * limit;
+
+    const [result, total] = await Promise.all([
+        ConfirmationCollection
+            .find({}, {
+                projection: {
+                    employee_id: 1,
+                    employee_name: 1,
+                    employee_department: 1,
+                    employee_designation: 1,
+                    joining_date: 1,
+                    confirmation_date: 1,
+                },
+            })
+            .sort({ _id: -1 })
+            .skip(skip)
+            .limit(limit)
+            .toArray(),
+        ConfirmationCollection.estimatedDocumentCount(),
+      ]);
+
+      res.send({
+        result,
+        total,
+        TotalPages: Math.ceil(total / limit),
+        currentPage: page,
+      });
+    })
+    
+    app.post("/confirm", async(req,res) =>{
+      const confirmation = req.body;
+      confirmation.created_at = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" })
+      const result = await ConfirmationCollection.insertOne(confirmation)
       res.send(result)
     })
 
