@@ -58,6 +58,7 @@ async function connectToMongoDB() {
     const OvertimeCollection = empployee.collection("OvertimeCollection")
     const LeaveCollection = empployee.collection("LeaveCollection")
     const ConfirmationCollection = empployee.collection("ConfirmationCollection")
+    const RecruitmentCollection = empployee.collection("RecruitmentCollection")
 
 
     app.post("/getToken", (req, res) =>{
@@ -942,6 +943,34 @@ async function connectToMongoDB() {
       const result = await ConfirmationCollection.insertOne(confirmation)
       res.send(result)
     })
+
+    app.get("/recruit", async(req,res) =>{
+      const result = await RecruitmentCollection.find().toArray()
+      res.send(result)
+    })
+
+    app.get("/rec_details/:id", async(req,res) =>{
+      const id = req.params.id;
+      const jobs = {_id: new ObjectId(id)}
+      const result = await RecruitmentCollection.findOne(jobs)
+      res.send(result)
+    })
+
+    app.post("/recruitment", async(req,res) =>{
+      const recruitment = req.body;
+      recruitment.created_at = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" })
+      const result = await RecruitmentCollection.insertOne(recruitment)
+      res.send(result)
+    })
+
+    app.post("/perform", async(req,res) =>{
+      const performance = req.body;
+      performance.created_at = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" })
+      const result = await ConfirmationCollection.insertOne(performance)
+      res.send(result)
+    })
+
+
 
     console.log("You successfully connected to MongoDB!");
     return client;
