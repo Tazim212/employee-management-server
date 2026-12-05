@@ -846,24 +846,32 @@ async function connectToMongoDB() {
       res.send(result)
     })
 
-    app.get("/empl_reviews", async(req, res) =>{
-      const {status} = req.query;
-      const query = {}
-      if(status){
-        query.status = status
-      }
-      const result = await PerformanceCollection.find(query).toArray()
-      res.send(result)
+    app.get("/empl_reviews/:id", async(req, res) =>{
+     const id = req.params.id;
+     const perId = {_id: new ObjectId(id)}
+     const result = await PerformanceCollection.findOne(perId)
+     res.send(result)
     })
     
     app.post("/empl_reviews", async(req,res) =>{
       const reviews = req.body;
       reviews.created_at = new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Dhaka" })
-      reviews.status = "Completed"
       const result = await PerformanceCollection.insertOne(reviews)
       res.send(result)
     })
 
+    app.patch("/empl_reviews/:id", async(req,res) =>{
+      const id = req.params.id;
+      const query = {_id: new ObjectId(id)}
+      const {status} = req.body
+      const updatedDoc = {
+        $set: {
+          status: status
+        }
+      }
+      const result = await PerformanceCollection.updateOne(query, updatedDoc)
+      res.send(result)
+    })
     // ------------ promotion api-----------
 
     app.get("/promotion", async(req,res) =>{
@@ -950,7 +958,8 @@ async function connectToMongoDB() {
     })
 
     app.get("/rec_details/:id", async(req,res) =>{
-      const id = req.params.id;
+      const {id} = req.params;
+      console.log(id)
       const jobs = {_id: new ObjectId(id)}
       const result = await RecruitmentCollection.findOne(jobs)
       res.send(result)
